@@ -1,0 +1,28 @@
+import { create } from 'zustand';
+export const useProfileStore = create((set) => ({
+    sessionId: null,
+    messages: [],
+    phase: 'idle',
+    profile: null,
+    tripId: null,
+    narrative: null,
+    places: [],
+    officer: null,
+    isTyping: false,
+    setSession: (id) => set({ sessionId: id }),
+    addMessage: (msg) => set((s) => ({ messages: [...s.messages, msg] })),
+    setPhase: (phase) => set({ phase }),
+    setProfile: (p) => set({ profile: p }),
+    setItinerary: (tripId, narrative, places, officer) => set({ tripId, narrative, places, officer, phase: 'itinerary' }),
+    setTyping: (v) => set({ isTyping: v }),
+    reset: () => set({
+        sessionId: null,
+        messages: [],
+        phase: 'idle',
+        profile: null,
+        tripId: null,
+        narrative: null,
+        places: [],
+        officer: null,
+    }),
+}));

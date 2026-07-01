@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "4000:4000"
+    environment:
+      # ─── GENERAL CONFIGURATION ──────────────────────────────────────────────
+      PORT: 4000
+      
+      # ─── BIGQUERY CONFIGURATION ─────────────────────────────────────────────
+      GOOGLE_CLOUD_PROJECT: hackothon-500509
+      GCLOUD_PROJECT: hackothon-500509
+      BIGQUERY_DATASET: bharat_sarthi
+      
+      # ─── GEMINI / VERTEX AI CONFIGURATION ───────────────────────────────────
+      # The new unified SDK automatically picks up these parameters
+      VERTEX_AI_LOCATION: us-central1 
+      VERTEX_AI_MODEL: gemini-2.5-pro # Upgraded to current production standard 
+      
+      # Correct path mapping inside the container for Application Default Credentials
+      GOOGLE_APPLICATION_CREDENTIALS: /root/.config/gcloud/application_default_credentials.json
+      
+      # ─── MAPS CONFIGURATION ─────────────────────────────────────────────────
+      GOOGLE_MAPS_API_KEY: ${GOOGLE_MAPS_API_KEY}
+    volumes:
+      # Maps your authenticated host credentials into the container as read-only
+      - ~/.config/gcloud:/root/.config/gcloud:ro
