@@ -1,32 +1,35 @@
 import { Router, Request, Response } from 'express';
-import { query } from '../db/client';
+import { query, parseJsonColumn } from '../db/client';
 import { AnalyticsOverview } from '../types';
+import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
 
 // GET /api/analytics/overview
-router.get('/overview', async (_req: Request, res: Response) => {
+router.get('/overview', asyncHandler(async (_req: Request, res: Response) => {
   const [tripsRow, officersRow, feedbackRow, statesRow, emotionsRow, topPlacesRow, monthlyRow] =
     await Promise.all([
       query<{ total: string; completed: string; eco: string; active_profiles: string }>(
         `SELECT
            COUNT(*) as total,
-           COUNT(*) FILTER (WHERE status='completed') as completed,
-           COUNT(*) FILTER (WHERE eco_compliant=true) as eco,
+           COUNTIF(status='completed') as completed,
+           COUNTIF(eco_compliant=true) as eco,
            (SELECT COUNT(*) FROM citizen_profiles) as active_profiles
          FROM trips`
       ),
       query<{ total: string; avg_rating: string }>(
-        `SELECT COUNT(*) as total, AVG(rating)::decimal(3,2) as avg_rating FROM officers WHERE available=true`
+        `SELECT COUNT(*) as total, ROUND(AVG(rating), 2) as avg_rating FROM officers WHERE available=true`
       ),
       query<{ avg_overall: string; avg_officer: string }>(
-        `SELECT AVG(overall_rating)::decimal(3,2) as avg_overall, AVG(officer_rating)::decimal(3,2) as avg_officer FROM feedback`
+        `SELECT ROUND(AVG(overall_rating), 2) as avg_overall, ROUND(AVG(officer_rating), 2) as avg_officer FROM feedback`
       ),
       query<{ state: string; count: string }>(
         `SELECT state, COUNT(*) as count FROM trips GROUP BY state ORDER BY count DESC LIMIT 10`
       ),
       query<{ emotion: string; cnt: string }>(
-        `SELECT unnest(emotion_map) as emotion, COUNT(*) as cnt FROM trips GROUP BY emotion ORDER BY cnt DESC`
+        `SELECT emotion, COUNT(*) as cnt
+         FROM trips, UNNEST(emotion_map) AS emotion
+         GROUP BY emotion ORDER BY cnt DESC`
       ),
       query<{ name: string; visits: string; state: string }>(
         `SELECT p.name, pp.total_visits as visits, p.state FROM places p
@@ -34,11 +37,16 @@ router.get('/overview', async (_req: Request, res: Response) => {
          ORDER BY pp.total_visits DESC NULLS LAST LIMIT 8`
       ),
       query<{ month: string; count: string }>(
-        `SELECT TO_CHAR(created_at, 'Mon YY') as month, COUNT(*) as count
-         FROM trips
-         WHERE created_at > NOW() - INTERVAL '12 months'
-         GROUP BY TO_CHAR(created_at, 'Mon YY'), DATE_TRUNC('month', created_at)
-         ORDER BY DATE_TRUNC('month', created_at)`
+        `SELECT month, count FROM (
+           SELECT
+             FORMAT_TIMESTAMP('%b %y', created_at) as month,
+             TIMESTAMP_TRUNC(created_at, MONTH) as month_start,
+             COUNT(*) as count
+           FROM trips
+           WHERE created_at > TIMESTAMP(DATETIME_SUB(CURRENT_DATETIME(), INTERVAL 12 MONTH))
+           GROUP BY month, month_start
+         )
+         ORDER BY month_start`
       ),
     ]);
 
@@ -62,47 +70,57 @@ router.get('/overview', async (_req: Request, res: Response) => {
   };
 
   res.json(overview);
-});
+}));
 
 // GET /api/analytics/officers
-router.get('/officers', async (_req: Request, res: Response) => {
+router.get('/officers', asyncHandler(async (_req: Request, res: Response) => {
   const rows = await query(
-    `SELECT
+    `WITH trip_counts AS (
+       SELECT officer_id, COUNT(*) as trip_count
+       FROM trips WHERE officer_id IS NOT NULL GROUP BY officer_id
+     ),
+     feedback_stats AS (
+       SELECT officer_id, ROUND(AVG(officer_rating), 2) as avg_feedback_rating, COUNT(*) as feedback_count
+       FROM feedback WHERE officer_id IS NOT NULL GROUP BY officer_id
+     )
+     SELECT
        o.*,
-       COUNT(t.id) as trip_count,
-       AVG(f.officer_rating)::decimal(3,2) as avg_feedback_rating,
-       COUNT(f.id) as feedback_count
+       COALESCE(tc.trip_count, 0) as trip_count,
+       fs.avg_feedback_rating,
+       COALESCE(fs.feedback_count, 0) as feedback_count
      FROM officers o
-     LEFT JOIN trips t ON t.officer_id = o.id
-     LEFT JOIN feedback f ON f.officer_id = o.id
-     GROUP BY o.id
-     ORDER BY avg_feedback_rating DESC NULLS LAST`
+     LEFT JOIN trip_counts tc ON tc.officer_id = o.id
+     LEFT JOIN feedback_stats fs ON fs.officer_id = o.id
+     ORDER BY fs.avg_feedback_rating DESC NULLS LAST`
   );
   res.json(rows);
-});
+}));
 
 // GET /api/analytics/places
-router.get('/places', async (_req: Request, res: Response) => {
+router.get('/places', asyncHandler(async (_req: Request, res: Response) => {
   const rows = await query(
-    `SELECT
+    `WITH stop_counts AS (
+       SELECT place_id, COUNT(*) as stop_count
+       FROM trip_stops GROUP BY place_id
+     )
+     SELECT
        p.*,
        pp.crowd_now,
        pp.emotion_scores,
        pp.avg_rating,
        pp.total_visits,
        pp.festival_active,
-       COUNT(ts.id) as stop_count
+       COALESCE(sc.stop_count, 0) as stop_count
      FROM places p
      LEFT JOIN place_profiles pp ON pp.place_id = p.id
-     LEFT JOIN trip_stops ts ON ts.place_id = p.id
-     GROUP BY p.id, pp.id
+     LEFT JOIN stop_counts sc ON sc.place_id = p.id
      ORDER BY pp.total_visits DESC NULLS LAST`
   );
   res.json(rows);
-});
+}));
 
 // GET /api/analytics/trips — recent trips feed
-router.get('/trips', async (_req: Request, res: Response) => {
+router.get('/trips', asyncHandler(async (_req: Request, res: Response) => {
   const rows = await query(
     `SELECT
        t.*,
@@ -121,41 +139,41 @@ router.get('/trips', async (_req: Request, res: Response) => {
      LIMIT 50`
   );
   res.json(rows);
-});
+}));
 
 // GET /api/analytics/heatmap — per-place emotion data for heatmap
-router.get('/heatmap', async (_req: Request, res: Response) => {
+router.get('/heatmap', asyncHandler(async (_req: Request, res: Response) => {
   const rows = await query<Record<string, unknown>>(`
     WITH place_wanted AS (
       SELECT
         ts.place_id,
-        ARRAY_AGG(DISTINCT w) FILTER (WHERE w IS NOT NULL) AS wanted_emotions,
+        ARRAY_AGG(DISTINCT w IGNORE NULLS) AS wanted_emotions,
         COUNT(DISTINCT ts.trip_id) AS trip_count
       FROM trip_stops ts
       JOIN trips t ON t.id = ts.trip_id
       JOIN citizen_profiles cp ON cp.id = t.profile_id
-      CROSS JOIN LATERAL UNNEST(cp.emotions_wanted) AS w
+      CROSS JOIN UNNEST(cp.emotions_wanted) AS w
       GROUP BY ts.place_id
     ),
     place_felt AS (
       SELECT
         ts.place_id,
-        ARRAY_AGG(DISTINCT fe) FILTER (WHERE fe IS NOT NULL) AS felt_emotions,
-        AVG(f.sentiment_score)::decimal(3,2)   AS avg_sentiment,
-        AVG(f.overall_rating)::decimal(3,2)    AS avg_feedback_rating,
-        COUNT(DISTINCT f.id)                   AS feedback_count
+        ARRAY_AGG(DISTINCT fe IGNORE NULLS) AS felt_emotions,
+        ROUND(AVG(f.sentiment_score), 2)   AS avg_sentiment,
+        ROUND(AVG(f.overall_rating), 2)    AS avg_feedback_rating,
+        COUNT(DISTINCT f.id)               AS feedback_count
       FROM trip_stops ts
       JOIN trips t ON t.id = ts.trip_id
       LEFT JOIN feedback f ON f.trip_id = t.id
-      CROSS JOIN LATERAL UNNEST(f.emotions_felt) AS fe
+      CROSS JOIN UNNEST(f.emotions_felt) AS fe
       GROUP BY ts.place_id
     )
     SELECT
       p.id,
       p.name,
       p.state,
-      p.lat::float   AS lat,
-      p.lng::float   AS lng,
+      CAST(p.lat AS FLOAT64) AS lat,
+      CAST(p.lng AS FLOAT64) AS lng,
       p.category,
       p.emotions     AS emotion_tags,
       p.eco_zone,
@@ -163,8 +181,8 @@ router.get('/heatmap', async (_req: Request, res: Response) => {
       pp.avg_rating,
       pp.emotion_scores,
       pp.crowd_now,
-      COALESCE(pw.wanted_emotions, '{}')  AS wanted_emotions,
-      COALESCE(pf.felt_emotions,   '{}')  AS felt_emotions,
+      COALESCE(pw.wanted_emotions, ARRAY<STRING>[])  AS wanted_emotions,
+      COALESCE(pf.felt_emotions,   ARRAY<STRING>[])  AS felt_emotions,
       COALESCE(pf.avg_sentiment,   0)     AS avg_sentiment,
       COALESCE(pf.avg_feedback_rating, pp.avg_rating, 0) AS avg_feedback_rating,
       COALESCE(pf.feedback_count,  0)     AS feedback_count,
@@ -178,7 +196,7 @@ router.get('/heatmap', async (_req: Request, res: Response) => {
 
   // Compute emotion match score in JS — how much overlap between wanted and felt
   const result = rows.map((r) => {
-    const emotionScores = (r.emotion_scores as Record<string, number>) || {};
+    const emotionScores = parseJsonColumn<Record<string, number>>(r.emotion_scores, {});
     const wanted = (r.wanted_emotions as string[]) || [];
     const felt   = (r.felt_emotions   as string[]) || [];
     const tags   = (r.emotion_tags     as string[]) || [];
@@ -206,6 +224,7 @@ router.get('/heatmap', async (_req: Request, res: Response) => {
 
     return {
       ...r,
+      emotion_scores: emotionScores,
       top_emotion: topEmotion,
       match_score: matchScore,
       emotion_comparison: emotionComparison,
@@ -213,10 +232,10 @@ router.get('/heatmap', async (_req: Request, res: Response) => {
   });
 
   res.json(result);
-});
+}));
 
 // GET /api/analytics/place-emotions — per-place emotion_scores for dropdown filter
-router.get('/place-emotions', async (_req: Request, res: Response) => {
+router.get('/place-emotions', asyncHandler(async (_req: Request, res: Response) => {
   const rows = await query<{ id: string; name: string; state: string; emotion_scores: Record<string, number> }>(
     `SELECT p.id, p.name, p.state, pp.emotion_scores
      FROM places p
@@ -225,6 +244,6 @@ router.get('/place-emotions', async (_req: Request, res: Response) => {
      ORDER BY pp.total_visits DESC NULLS LAST`
   );
   res.json(rows);
-});
+}));
 
 export default router;

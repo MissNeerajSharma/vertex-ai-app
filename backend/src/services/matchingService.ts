@@ -1,4 +1,4 @@
-import { query } from '../db/client';
+import { query, parseJsonColumn } from '../db/client';
 import { Place, Officer } from '../types';
 
 interface RankedPlace extends Place {
@@ -67,7 +67,7 @@ export async function matchPlaces(
        pp.total_visits,
        pp.festival_active
      FROM places p
-     LEFT JOIN place_profiles pp ON pp.place_id = CAST(p.id AS STRING)
+     LEFT JOIN place_profiles pp ON pp.place_id = p.id
      WHERE ${conditions.join(' AND ')}
      ORDER BY pp.avg_rating DESC NULLS LAST
      LIMIT ?`,
@@ -89,7 +89,7 @@ export async function matchPlaces(
   const ranked: RankedPlace[] = candidates.map((p) => ({
     ...p,
     emotion_match_score: computeEmotionScore(
-      p.emotion_scores,
+      parseJsonColumn<Record<string, number>>(p.emotion_scores, {}),
       emotions,
       p.emotions || []
     ),

@@ -17,11 +17,29 @@ export interface PersonMap {
   last_trip_id: string | null;
 }
 
+export interface EmotionCatalogEntry {
+  place_id: string;
+  place_name: string;
+  state: string;
+  category: string;
+  description: string;
+  unique_fact: string;
+  image_url: string | null;
+  avg_rating: number;
+  total_visits: number;
+  crowd_now: number;
+  emotion_fit: number;
+  rank_in_emotion: number;
+  cultural_note?: string;
+  note_source?: 'cached' | 'generated' | 'fallback';
+}
+
 export interface ChatStartResponse {
   session_id: string;
   message: { role: string; content: string; ts: string };
   is_returning: boolean;
   person_history: PersonMap | null;
+  emotion_catalog: EmotionCatalogEntry[];
 }
 
 export interface ChatMessageResponse {

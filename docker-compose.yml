@@ -13,6 +13,9 @@ services:
       GOOGLE_CLOUD_PROJECT: hackothon-500509
       GCLOUD_PROJECT: hackothon-500509
       BIGQUERY_DATASET: bharat_sarthi
+      # Location of the bharat_sarthi dataset itself (multi-region "US") — independent of
+      # VERTEX_AI_LOCATION below, which is where the Gemini model runs.
+      BIGQUERY_LOCATION: US
       
       # ─── GEMINI / VERTEX AI CONFIGURATION ───────────────────────────────────
       # The new unified SDK automatically picks up these parameters

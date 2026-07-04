@@ -1,12 +1,14 @@
 import { Router, Request, Response } from 'express';
-import { queryOne, query } from '../db/client';
+import { v4 as uuid } from 'uuid';
+import { queryOne, query, parseJsonColumn } from '../db/client';
 import { matchPlaces, matchOfficer } from '../services/matchingService';
 import { generateItinerary } from '../services/llmService';
+import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
 
 // POST /api/itinerary/generate
-router.post('/generate', async (req: Request, res: Response) => {
+router.post('/generate', asyncHandler(async (req: Request, res: Response) => {
   const { session_id } = req.body as { session_id: string };
 
   if (!session_id) {
@@ -15,7 +17,7 @@ router.post('/generate', async (req: Request, res: Response) => {
   }
 
   const profile = await queryOne<Record<string, unknown>>(
-    `SELECT * FROM citizen_profiles WHERE session_id = $1`,
+    `SELECT * FROM citizen_profiles WHERE session_id = ?`,
     [session_id]
   );
 
@@ -48,20 +50,21 @@ router.post('/generate', async (req: Request, res: Response) => {
     officer as unknown as Record<string, unknown>
   );
 
-  // Save trip
-  const trip = await queryOne<{ id: string }>(
-    `INSERT INTO trips (profile_id, officer_id, state, title, narrative, emotion_map, eco_compliant, status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 'planned')
-     RETURNING id`,
+  // Save trip — id generated client-side since BigQuery has no INSERT...RETURNING
+  const tripId = uuid();
+  await query(
+    `INSERT INTO trips (id, profile_id, officer_id, state, title, narrative, emotion_map, eco_compliant, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, true, 'planned')`,
     [
+      tripId,
       profile.id,
       officer.id,
       destination || 'Rajasthan',
       `${groupType.charAt(0).toUpperCase() + groupType.slice(1)} Journey — ${destination || 'India'}`,
       narrative,
       emotions,
-      true,
-    ]
+    ],
+    [undefined, undefined, undefined, undefined, undefined, undefined, ['STRING']]
   );
 
   // Save stops
@@ -70,15 +73,26 @@ router.post('/generate', async (req: Request, res: Response) => {
     const day = Math.floor(i / 2) + 1;
     await query(
       `INSERT INTO trip_stops (trip_id, place_id, day, time_slot, order_idx)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [trip!.id, place.id, day, (place.best_times as string[])[0] ?? '9am-12pm', i + 1]
+       VALUES (?, ?, ?, ?, ?)`,
+      [tripId, place.id, day, (place.best_times as string[])[0] ?? '9am-12pm', i + 1]
     );
   }
 
   // Update person map with trip learning data
   try {
-    const personMap = await queryOne<{ person_id: string }>(
-      `SELECT person_id FROM person_maps WHERE last_session_id = $1`,
+    const personMap = await queryOne<{
+      person_id: string;
+      places_visited: unknown;
+      emotion_history: unknown;
+      destinations: string[];
+      interests: string[];
+      likes: string[];
+      dislikes: string[];
+      connection_type_history: unknown;
+    }>(
+      `SELECT person_id, places_visited, emotion_history, destinations, interests,
+              likes, dislikes, connection_type_history
+       FROM person_maps WHERE last_session_id = ?`,
       [session_id]
     );
 
@@ -90,6 +104,10 @@ router.post('/generate', async (req: Request, res: Response) => {
         emotions: p.emotions || [],
         visited_at: new Date().toISOString(),
       }));
+      const mergedPlacesVisited = [
+        ...parseJsonColumn<Array<Record<string, unknown>>>(personMap.places_visited, []),
+        ...newPlaces,
+      ];
 
       // Merge emotion scores: average existing + new place emotions
       const emotionUpdates: Record<string, number> = {};
@@ -104,28 +122,69 @@ router.post('/generate', async (req: Request, res: Response) => {
       for (const [e, c] of Object.entries(emotionUpdates)) {
         normEmotions[e] = parseFloat((c / maxCount).toFixed(2));
       }
+      const mergedEmotionHistory = {
+        ...parseJsonColumn<Record<string, number>>(personMap.emotion_history, {}),
+        ...normEmotions,
+      };
+
+      const destinationValue = destination || 'India';
+      const mergedDestinations = [
+        ...(personMap.destinations || []).filter((d) => d !== destinationValue),
+        destinationValue,
+      ];
+
+      const mergedInterests = Array.from(new Set([
+        ...(personMap.interests || []),
+        ...((profile.interests as string[]) || []),
+      ]));
+
+      // Likes/dislikes accumulate across sessions the same way interests do — dedup, no decay
+      const mergedLikes = Array.from(new Set([
+        ...(personMap.likes || []),
+        ...((profile.likes as string[]) || []),
+      ]));
+      const mergedDislikes = Array.from(new Set([
+        ...(personMap.dislikes || []),
+        ...((profile.dislikes as string[]) || []),
+      ]));
+
+      // Connection type accumulates as counts, same pattern as emotion_history
+      const connectionUpdates: Record<string, number> = {
+        ...parseJsonColumn<Record<string, number>>(personMap.connection_type_history, {}),
+      };
+      for (const c of (profile.connection_type as string[]) || []) {
+        connectionUpdates[c] = (connectionUpdates[c] || 0) + 1;
+      }
 
       await query(
         `UPDATE person_maps SET
-           places_visited = places_visited || $1::jsonb,
-           emotion_history = emotion_history || $2::jsonb,
-           destinations = array_append(array_remove(destinations, $3::text), $3::text),
-           interests = ARRAY(SELECT DISTINCT unnest(interests || $4::text[])),
-           group_type = COALESCE($5, group_type),
-           avg_group_size = COALESCE($6, avg_group_size),
-           last_trip_id = $7,
-           updated_at = NOW()
-         WHERE person_id = $8`,
+           places_visited = PARSE_JSON(?),
+           emotion_history = PARSE_JSON(?),
+           destinations = ?,
+           interests = ?,
+           likes = ?,
+           dislikes = ?,
+           connection_type_history = PARSE_JSON(?),
+           group_type = COALESCE(?, group_type),
+           avg_group_size = COALESCE(?, avg_group_size),
+           last_trip_id = ?,
+           updated_at = CURRENT_TIMESTAMP()
+         WHERE person_id = ?`,
         [
-          JSON.stringify(newPlaces),
-          JSON.stringify(normEmotions),
-          destination || 'India',
-          (profile.interests as string[]) || [],
+          JSON.stringify(mergedPlacesVisited),
+          JSON.stringify(mergedEmotionHistory),
+          mergedDestinations,
+          mergedInterests,
+          mergedLikes,
+          mergedDislikes,
+          JSON.stringify(connectionUpdates),
           (profile.group_type as string) || null,
           (profile.group_size as number) || null,
-          trip!.id,
+          tripId,
           personMap.person_id,
-        ]
+        ],
+        // group_type/avg_group_size can be null — BigQuery needs an explicit type then
+        [undefined, undefined, ['STRING'], ['STRING'], ['STRING'], ['STRING'], undefined, 'STRING', 'INT64', undefined, undefined]
       );
     }
   } catch (e) {
@@ -133,23 +192,23 @@ router.post('/generate', async (req: Request, res: Response) => {
   }
 
   res.json({
-    trip_id: trip!.id,
+    trip_id: tripId,
     narrative,
     places,
     officer,
     profile,
   });
-});
+}));
 
 // GET /api/itinerary/:trip_id
-router.get('/:trip_id', async (req: Request, res: Response) => {
+router.get('/:trip_id', asyncHandler(async (req: Request, res: Response) => {
   const { trip_id } = req.params;
 
   const trip = await queryOne(
     `SELECT t.*, o.name as officer_name, o.phone as officer_phone, o.languages as officer_languages, o.rating as officer_rating
      FROM trips t
      LEFT JOIN officers o ON o.id = t.officer_id
-     WHERE t.id = $1`,
+     WHERE t.id = ?`,
     [trip_id]
   );
 
@@ -162,12 +221,12 @@ router.get('/:trip_id', async (req: Request, res: Response) => {
     `SELECT ts.*, p.name as place_name, p.lat, p.lng, p.description, p.emotions, p.image_url
      FROM trip_stops ts
      JOIN places p ON p.id = ts.place_id
-     WHERE ts.trip_id = $1
+     WHERE ts.trip_id = ?
      ORDER BY ts.order_idx`,
     [trip_id]
   );
 
   res.json({ ...trip, stops });
-});
+}));
 
 export default router;

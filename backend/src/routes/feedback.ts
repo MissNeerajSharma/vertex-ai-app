@@ -1,9 +1,11 @@
 import { Router, Request, Response } from 'express';
-import { query, queryOne } from '../db/client';
+import { v4 as uuid } from 'uuid';
+import { query, queryOne, parseJsonColumn } from '../db/client';
+import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
 
-router.post('/', async (req: Request, res: Response) => {
+router.post('/', asyncHandler(async (req: Request, res: Response) => {
   const { trip_id, officer_id, overall_rating, officer_rating, emotions_felt, raw_feedback } =
     req.body as {
       trip_id: string;
@@ -23,20 +25,23 @@ router.post('/', async (req: Request, res: Response) => {
   const sentiment = Math.min(Math.max((pos - neg) / Math.max(words.length * 0.1, 1), -1), 1);
 
   // 1. Save feedback
-  const rows = await query<{ id: string }>(
-    `INSERT INTO feedback (trip_id, officer_id, overall_rating, officer_rating, emotions_felt, raw_feedback, sentiment_score, eco_complied)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, true)
-     RETURNING id`,
-    [trip_id, officer_id, overall_rating, officer_rating, emotions_felt || [], raw_feedback, sentiment]
+  const id = uuid();
+  await query(
+    `INSERT INTO feedback (id, trip_id, officer_id, overall_rating, officer_rating, emotions_felt, raw_feedback, sentiment_score, eco_complied)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, true)`,
+    [id, trip_id, officer_id, overall_rating, officer_rating, emotions_felt || [], raw_feedback, sentiment],
+    // trip_id/officer_id/ratings/raw_feedback could be omitted by the client — BigQuery needs
+    // an explicit type for any null/undefined param, not just empty arrays
+    [undefined, 'STRING', 'STRING', 'INT64', 'INT64', ['STRING'], 'STRING', undefined]
   );
 
   // 2. Mark trip completed
-  await query(`UPDATE trips SET status = 'completed' WHERE id = $1`, [trip_id]);
+  await query(`UPDATE trips SET status = 'completed' WHERE id = ?`, [trip_id]);
 
   // 3. Update place profiles from trip stops — this closes the feedback loop
   //    Each place visited gets its avg_rating updated and emotion scores nudged
   const stops = await query<{ place_id: string }>(
-    `SELECT DISTINCT ts.place_id FROM trip_stops ts WHERE ts.trip_id = $1`,
+    `SELECT DISTINCT ts.place_id FROM trip_stops ts WHERE ts.trip_id = ?`,
     [trip_id]
   );
 
@@ -44,22 +49,23 @@ router.post('/', async (req: Request, res: Response) => {
     // Update avg_rating with running average
     await query(
       `UPDATE place_profiles SET
-         avg_rating = (avg_rating * total_visits + $1) / (total_visits + 1),
+         avg_rating = (avg_rating * total_visits + ?) / (total_visits + 1),
          total_visits = total_visits + 1,
-         updated_at = NOW()
-       WHERE place_id = $2`,
-      [overall_rating, stop.place_id]
+         updated_at = CURRENT_TIMESTAMP()
+       WHERE place_id = ?`,
+      [overall_rating, stop.place_id],
+      ['INT64', undefined]
     );
 
     // Nudge emotion scores toward what this visitor actually felt
     if (emotions_felt && emotions_felt.length > 0) {
       const pp = await queryOne<{ emotion_scores: Record<string, number> }>(
-        `SELECT emotion_scores FROM place_profiles WHERE place_id = $1`,
+        `SELECT emotion_scores FROM place_profiles WHERE place_id = ?`,
         [stop.place_id]
       );
 
       if (pp) {
-        const current = (pp.emotion_scores as Record<string, number>) || {};
+        const current = parseJsonColumn<Record<string, number>>(pp.emotion_scores, {});
         // Bayesian-style nudge: move existing score 5% toward this report
         for (const emotion of emotions_felt) {
           const prev = current[emotion] ?? 0.5;
@@ -73,7 +79,7 @@ router.post('/', async (req: Request, res: Response) => {
         }
 
         await query(
-          `UPDATE place_profiles SET emotion_scores = $1, updated_at = NOW() WHERE place_id = $2`,
+          `UPDATE place_profiles SET emotion_scores = PARSE_JSON(?), updated_at = CURRENT_TIMESTAMP() WHERE place_id = ?`,
           [JSON.stringify(current), stop.place_id]
         );
       }
@@ -84,14 +90,14 @@ router.post('/', async (req: Request, res: Response) => {
   if (officer_rating && officer_id) {
     await query(
       `UPDATE officers SET
-         rating = (rating * trips_done + $1) / (trips_done + 1),
+         rating = (rating * trips_done + ?) / (trips_done + 1),
          trips_done = trips_done + 1
-       WHERE id = $2`,
+       WHERE id = ?`,
       [officer_rating, officer_id]
     );
   }
 
-  res.json({ id: rows[0].id });
-});
+  res.json({ id });
+}));
 
 export default router;

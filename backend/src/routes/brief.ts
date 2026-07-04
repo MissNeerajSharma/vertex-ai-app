@@ -1,18 +1,19 @@
 import { Router, Request, Response } from 'express';
 import { query } from '../db/client';
 import { generateGovtBrief } from '../services/llmService';
+import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
 
 // POST /api/brief/generate — LLM writes plain-language govt report
-router.post('/generate', async (_req: Request, res: Response) => {
+router.post('/generate', asyncHandler(async (_req: Request, res: Response) => {
   const [overview, topOfficer, topPlace, ecoStats] = await Promise.all([
     query<Record<string, unknown>>(
       `SELECT
          COUNT(*) as total_trips,
-         COUNT(*) FILTER (WHERE status='completed') as completed_trips,
-         COUNT(*) FILTER (WHERE eco_compliant=true) as eco_trips,
-         ROUND(COUNT(*) FILTER (WHERE eco_compliant=true) * 100.0 / NULLIF(COUNT(*), 0), 1) as eco_rate,
+         COUNTIF(status='completed') as completed_trips,
+         COUNTIF(eco_compliant=true) as eco_trips,
+         ROUND(COUNTIF(eco_compliant=true) * 100.0 / NULLIF(COUNT(*), 0), 1) as eco_rate,
          (SELECT COUNT(*) FROM citizen_profiles) as total_citizens,
          (SELECT COUNT(*) FROM officers WHERE available=true) as active_officers
        FROM trips`
@@ -53,6 +54,6 @@ router.post('/generate', async (_req: Request, res: Response) => {
     generated_at: new Date().toISOString(),
     stats,
   });
-});
+}));
 
 export default router;

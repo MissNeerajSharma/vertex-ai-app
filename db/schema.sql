@@ -1,4 +1,7 @@
--- Bharat Sarthi PoC Schema
+-- Bharat Sarthi PoC Schema — PostgreSQL (LEGACY)
+--
+-- Superseded by db/schema.bigquery.sql. The app now runs on BigQuery; this file
+-- is kept only as the historical reference the BigQuery schema was converted from.
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 

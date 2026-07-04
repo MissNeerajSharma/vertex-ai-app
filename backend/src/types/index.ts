@@ -48,6 +48,9 @@ export interface CitizenProfile {
   languages?: string[];
   interests?: string[];
   emotions_wanted?: string[];
+  likes?: string[];
+  dislikes?: string[];
+  connection_type?: string[];
   budget?: string;
   travel_days?: number;
   accessibility?: boolean;

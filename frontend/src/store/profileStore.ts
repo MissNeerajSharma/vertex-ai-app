@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { Place, Officer, PersonMap } from '../api/client';
+import { Place, Officer, PersonMap, EmotionCatalogEntry } from '../api/client';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -32,10 +32,12 @@ interface ProfileStore {
   isReturning: boolean;
   initialEmotion: string | null;
   initialState: string | null;
+  emotionCatalog: EmotionCatalogEntry[];
 
   setSession: (id: string) => void;
   setPersonHistory: (h: PersonMap | null, isReturning: boolean) => void;
   setInitialContext: (emotion: string | null, state: string | null) => void;
+  setEmotionCatalog: (catalog: EmotionCatalogEntry[]) => void;
   addMessage: (msg: Message) => void;
   setPhase: (phase: ProfileStore['phase']) => void;
   setProfile: (p: Record<string, unknown>) => void;
@@ -59,10 +61,12 @@ export const useProfileStore = create<ProfileStore>((set) => ({
   isReturning: false,
   initialEmotion: null,
   initialState: null,
+  emotionCatalog: [],
 
   setSession: (id) => set({ sessionId: id }),
   setPersonHistory: (h, isReturning) => set({ personHistory: h, isReturning }),
   setInitialContext: (emotion, state) => set({ initialEmotion: emotion, initialState: state }),
+  setEmotionCatalog: (catalog) => set({ emotionCatalog: catalog }),
   addMessage: (msg) => set((s) => ({ messages: [...s.messages, msg] })),
   setPhase: (phase) => set({ phase }),
   setProfile: (p) => set({ profile: p }),
@@ -79,5 +83,6 @@ export const useProfileStore = create<ProfileStore>((set) => ({
       narrative: null,
       places: [],
       officer: null,
+      emotionCatalog: [],
     }),
 }));

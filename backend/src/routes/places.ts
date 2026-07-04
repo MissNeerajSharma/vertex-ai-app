@@ -1,10 +1,11 @@
 import { Router, Request, Response } from 'express';
 import { query, queryOne } from '../db/client';
+import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
 
 // GET /api/places
-router.get('/', async (req: Request, res: Response) => {
+router.get('/', asyncHandler(async (req: Request, res: Response) => {
   const { state, emotion, group_type } = req.query as Record<string, string>;
 
   const params: unknown[] = [];
@@ -12,15 +13,15 @@ router.get('/', async (req: Request, res: Response) => {
 
   if (state) {
     params.push(state);
-    conditions.push(`p.state ILIKE $${params.length}`);
+    conditions.push(`LOWER(p.state) = LOWER(?)`);
   }
   if (group_type) {
-    params.push(`{${group_type}}`);
-    conditions.push(`p.group_types && $${params.length}::text[]`);
+    params.push(group_type);
+    conditions.push(`EXISTS(SELECT 1 FROM UNNEST(p.group_types) AS gt WHERE gt = ?)`);
   }
   if (emotion) {
-    params.push(`{${emotion}}`);
-    conditions.push(`p.emotions && $${params.length}::text[]`);
+    params.push(emotion);
+    conditions.push(`EXISTS(SELECT 1 FROM UNNEST(p.emotions) AS em WHERE em = ?)`);
   }
 
   const rows = await query(
@@ -33,15 +34,15 @@ router.get('/', async (req: Request, res: Response) => {
   );
 
   res.json(rows);
-});
+}));
 
 // GET /api/places/:id
-router.get('/:id', async (req: Request, res: Response) => {
+router.get('/:id', asyncHandler(async (req: Request, res: Response) => {
   const place = await queryOne(
     `SELECT p.*, pp.crowd_now, pp.crowd_forecast, pp.emotion_scores, pp.avg_rating, pp.total_visits, pp.festival_active, pp.artisan_available
      FROM places p
      LEFT JOIN place_profiles pp ON pp.place_id = p.id
-     WHERE p.id = $1`,
+     WHERE p.id = ?`,
     [req.params.id]
   );
 
@@ -51,6 +52,6 @@ router.get('/:id', async (req: Request, res: Response) => {
   }
 
   res.json(place);
-});
+}));
 
 export default router;

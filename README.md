@@ -305,8 +305,7 @@ wsl --install
 | `npm run dev:frontend` | Start citizen app only (port 3000) |
 | `npm run dev:dashboard` | Start govt dashboard only (port 3001) |
 | `npm run build` | Build all 3 for production |
-| `npm run db:up` | Start PostgreSQL container |
-| `npm run db:down` | Stop PostgreSQL container |
+| `npm run db:up` | Create/update the BigQuery dataset schema (db/schema.bigquery.sql) |
 | `npm run docker:up` | Start all Docker services |
 | `npm run docker:down` | Stop all Docker services |
 | `npm run docker:logs` | Tail Docker logs |

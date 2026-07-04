@@ -34,8 +34,9 @@ export default function ChatWindow() {
 
   const {
     personId, sessionId, messages, phase, isTyping, profile, isReturning, personHistory,
-    initialEmotion, initialState,
+    initialEmotion, initialState, emotionCatalog,
     setSession, addMessage, setPhase, setProfile, setItinerary, setTyping, setPersonHistory,
+    setEmotionCatalog,
   } = useProfileStore();
 
   useEffect(() => {
@@ -46,6 +47,7 @@ export default function ChatWindow() {
         addMessage({ role: 'assistant', content: data.message.content, ts: data.message.ts });
         setPhase('onboarding');
         setPersonHistory(data.person_history, data.is_returning);
+        setEmotionCatalog(data.emotion_catalog || []);
       });
     }
   }, []);
@@ -188,6 +190,39 @@ export default function ChatWindow() {
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        {/* Feeling catalog — real places that fit the chosen emotion, grounds Sarthi's conversation */}
+        {emotionCatalog.length > 0 && (
+          <div className="mb-2">
+            <p className="text-xs font-semibold text-stone-500 mb-2 px-1">
+              ✨ Places that capture {initialEmotion?.toLowerCase() || 'this feeling'}
+            </p>
+            <div className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1">
+              {emotionCatalog.map((p) => (
+                <div
+                  key={p.place_id}
+                  className="flex-shrink-0 w-40 bg-white border border-stone-200 rounded-xl overflow-hidden shadow-sm"
+                >
+                  {p.image_url && (
+                    <img
+                      src={p.image_url}
+                      alt={p.place_name}
+                      className="w-full h-24 object-cover"
+                      loading="lazy"
+                    />
+                  )}
+                  <div className="p-2">
+                    <p className="text-xs font-semibold text-stone-800 truncate">{p.place_name}</p>
+                    <p className="text-[10px] text-stone-500 mb-1">{p.state}</p>
+                    {p.cultural_note && (
+                      <p className="text-[10px] text-stone-600 line-clamp-2">{p.cultural_note}</p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {displayMessages.map((msg, i) => (
           <ChatBubble key={i} message={msg} />
         ))}
